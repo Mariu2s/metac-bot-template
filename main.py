@@ -49,6 +49,10 @@ from bot_config import (
     TOURNAMENTS,
     build_llms,
 )
+from claude_pro import (
+    PREDICTIONS_PER_QUESTION as CLAUDE_PRO_PREDICTIONS_PER_QUESTION,
+)
+from claude_pro import build_claude_pro_llms, one_question_per_type
 from integrations.keenable_searcher import KeenableSearcher
 from run_controls import CostControlledBot, setup_logging
 
@@ -706,23 +710,34 @@ if __name__ == "__main__":
         default="tournament",
         help="What to forecast on (default: tournament)",
     )
+    parser.add_argument(
+        "--claude-pro",
+        action="store_true",
+        help="Test without API costs, using your Claude subscription (test_questions only)",
+    )
     args = parser.parse_args()
+    if args.claude_pro and args.mode != "test_questions":
+        parser.error("--claude-pro only works with --mode test_questions")
     run_mode: Literal["tournament", "metaculus_cup", "test_questions"] = args.mode
 
-    check_environment(strict=True)
+    check_environment(strict=True, needs_llm_key=not args.claude_pro)
     publish_to_metaculus = True
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
 
     # Models, limits and tournaments live in bot_config.py.
     template_bot = SpringTemplateBot2027(
         research_reports_per_question=1,
-        predictions_per_research_report=PREDICTIONS_PER_QUESTION,
+        predictions_per_research_report=(
+            CLAUDE_PRO_PREDICTIONS_PER_QUESTION
+            if args.claude_pro
+            else PREDICTIONS_PER_QUESTION
+        ),
         use_research_summary_to_forecast=False,
         publish_reports_to_metaculus=publish_to_metaculus,
         folder_to_save_reports_to=None,
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
-        llms=build_llms(),
+        llms=build_claude_pro_llms() if args.claude_pro else build_llms(),
         max_usd_per_question=MAX_USD_PER_QUESTION,
     )
 
@@ -755,8 +770,13 @@ if __name__ == "__main__":
     try:
         with MonetaryCostManager(MAX_USD_PER_RUN):
             for target in targets:
+                questions = template_bot.metaculus_client.get_all_open_questions_from_tournament(
+                    target
+                )
+                if args.claude_pro:
+                    questions = one_question_per_type(questions)
                 forecast_reports += asyncio.run(
-                    template_bot.forecast_on_tournament(target, return_exceptions=True)
+                    template_bot.forecast_questions(questions, return_exceptions=True)
                 )
     finally:
         template_bot.cost_log.publish(MAX_USD_PER_RUN)
