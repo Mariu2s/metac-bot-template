@@ -4,6 +4,7 @@
 > - Modelle, Kostenlimits und Turniere stehen in [`bot_config.py`](bot_config.py).
 > - Der Bot prognostiziert nur für MiniBench. Der Zeitplan in `.github/workflows/` ist ausgeschaltet, bis der Test abgeschlossen ist.
 > - Limits: 0,40 $ pro Frage und 3 $ pro Lauf. Eine Frage, die am Limit scheitert, wird beim nächsten Lauf erneut versucht und kostet dann wieder Geld. Die feste Obergrenze ist das Limit am OpenRouter-Schlüssel.
+> - Test ohne API-Kosten: Der Workflow `Test Bot (Claude Pro, ohne API-Kosten)` nutzt das eigene Claude-Abo über das Secret `CLAUDE_CODE_OAUTH_TOKEN` und die kostenlose Websuche Keenable. Er läuft nur im Testbereich.
 > - Nach jedem Lauf steht ein Kostenprotokoll auf der Übersichtsseite des Laufs.
 > - Prognosen, Begründungen und Fehlertexte erscheinen nicht im öffentlichen Protokoll. Für die Fehlersuche auf dem eigenen Rechner zeigt `BOT_SHOW_DETAILS=1` alles an.
 >
