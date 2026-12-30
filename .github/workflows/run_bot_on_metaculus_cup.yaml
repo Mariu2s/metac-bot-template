@@ -2,8 +2,10 @@ name: Forecast on Metaculus Cup
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "0 0 */2 * *" # runs at midnight every 2 days
+  # Zeitplan bewusst aus, bis der Test abgeschlossen ist. Zum Einschalten die
+  # beiden folgenden Zeilen einkommentieren.
+  # schedule:
+  #   - cron: "0 0 */2 * *" # runs at midnight every 2 days
 
 # Add concurrency group to prevent parallel runs
 concurrency:

@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import logging
+import sys
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -19,9 +20,7 @@ silence_noisy_dependencies()
 from forecasting_tools import (
     AskNewsSearcher,
     BinaryQuestion,
-    ForecastBot,
     GeneralLlm,
-    MetaculusClient,
     MetaculusQuestion,
     MultipleChoiceQuestion,
     NumericDistribution,
@@ -40,13 +39,24 @@ from forecasting_tools import (
     clean_indents,
     structure_output,
 )
+from forecasting_tools.ai_models.resource_managers.monetary_cost_manager import (
+    MonetaryCostManager,
+)
+from bot_config import (
+    MAX_USD_PER_QUESTION,
+    MAX_USD_PER_RUN,
+    PREDICTIONS_PER_QUESTION,
+    TOURNAMENTS,
+    build_llms,
+)
 from integrations.keenable_searcher import KeenableSearcher
+from run_controls import CostControlledBot, setup_logging
 
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
 
 
-class SpringTemplateBot2027(ForecastBot):
+class SpringTemplateBot2027(CostControlledBot):
     """
     This is the template bot for the Spring 2027 FutureEval Bot Tournament.
     This is a copy of what is used by Metaculus to run the Metac Bots in our benchmark, provided as a template for new bot makers.
@@ -76,8 +86,7 @@ class SpringTemplateBot2027(ForecastBot):
     structure_output uses an LLM to intelligently reformat the output into the needed structure.
 
     By default (i.e. 'tournament' mode), when you run this script, it will forecast on any open questions in the
-    primary bot tournament and MiniBench. If you want to forecast on only one or the other, you can remove one
-    of them from the 'tournament' mode code at the bottom of the file.
+    tournaments listed in bot_config.py (only MiniBench for now). Models and cost limits are set there too.
 
     You can experiment with what models work best with your bot by using the `llms` parameter when initializing the bot.
     You can initialize the bot with any number of models. For example,
@@ -687,10 +696,7 @@ class SpringTemplateBot2027(ForecastBot):
 
 
 if __name__ == "__main__":
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    )
+    setup_logging()
 
     parser = argparse.ArgumentParser(description="Run the template forecasting bot")
     parser.add_argument(
@@ -707,80 +713,59 @@ if __name__ == "__main__":
     publish_to_metaculus = True
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
 
-    # Configure the bot. The `llms=` block below is commented out to use
-    # whichever default models forecasting-tools picks based on your env vars;
-    # uncomment and edit to pin specific models.
+    # Models, limits and tournaments live in bot_config.py.
     template_bot = SpringTemplateBot2027(
         research_reports_per_question=1,
-        predictions_per_research_report=5,
+        predictions_per_research_report=PREDICTIONS_PER_QUESTION,
         use_research_summary_to_forecast=False,
         publish_reports_to_metaculus=publish_to_metaculus,
         folder_to_save_reports_to=None,
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
-        # llms={
-        #     "default": GeneralLlm(
-        #         model="openrouter/anthropic/claude-opus-5.5",
-        #         temperature=0.3,
-        #         timeout=160,
-        #         allowed_tries=2,
-        #     ),
-        #     "summarizer": "openrouter/anthropic/claude-haiku-5.5",
-        #     "researcher": "asknews/news-summaries",
-        #     "parser": "openrouter/anthropic/claude-haiku-5.5",
-        # },
+        llms=build_llms(),
+        max_usd_per_question=MAX_USD_PER_QUESTION,
     )
 
     # Per-mode tournament URL shown in the summary banner footer. These
     # piggyback on the forecasting_tools SDK constants and need updating
     # whenever those rotate seasons.
     TOURNAMENT_URLS = {
-        "tournament": "https://www.metaculus.com/tournament/spring-futureeval-2027/",
+        "tournament": "https://www.metaculus.com/tournament/minibench/",
         "metaculus_cup": "https://www.metaculus.com/tournament/metaculus-cup-spring-2027/",
         "test_questions": "https://www.metaculus.com/tournament/bot-testing-area/",
     }
 
-    # Dispatch on mode. Each branch produces a list of ForecastReport (or
-    # exceptions, since return_exceptions=True) which then flows into the
-    # summary printers below.
-    client = MetaculusClient()
     if run_mode == "tournament":
-        seasonal_tournament_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                client.CURRENT_AI_COMPETITION_ID, return_exceptions=True
-            )
-        )
-        minibench_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                client.CURRENT_MINIBENCH_ID, return_exceptions=True
-            )
-        )
-        forecast_reports = seasonal_tournament_reports + minibench_reports
+        targets = TOURNAMENTS
     elif run_mode == "metaculus_cup":
         # The Metaculus Cup may be uninitialized near the start of a season
-        # (Jan/May/Sep). MetaculusClient.ACX_2025_TOURNAMENT = 32564 and
-        # MetaculusClient.AI_2027_TOURNAMENT_ID = "ai-2027" are also valid
-        # targets here.
+        # (Jan/May/Sep).
         template_bot.skip_previously_forecasted_questions = False
-        forecast_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                client.CURRENT_METACULUS_CUP_ID, return_exceptions=True
-            )
-        )
-    elif run_mode == "test_questions":
+        targets = [template_bot.metaculus_client.CURRENT_METACULUS_CUP_ID]
+    else:
         # The bot-testing-area tournament contains all question types and is
         # the recommended target for smoke-testing your bot.
         # https://www.metaculus.com/tournament/bot-testing-area/
         template_bot.skip_previously_forecasted_questions = False
-        forecast_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                "bot-testing-area", return_exceptions=True
-            )
-        )
+        targets = ["bot-testing-area"]
 
-    template_bot.log_report_summary(forecast_reports)
+    # Failed questions come back as exceptions (return_exceptions=True), so one
+    # bad question doesn't stop the others.
+    forecast_reports = []
+    try:
+        with MonetaryCostManager(MAX_USD_PER_RUN):
+            for target in targets:
+                forecast_reports += asyncio.run(
+                    template_bot.forecast_on_tournament(target, return_exceptions=True)
+                )
+    finally:
+        template_bot.cost_log.publish(MAX_USD_PER_RUN)
+
     print_run_summary_banner(
         forecast_reports,
         will_publish=publish_to_metaculus,
         tournament_url=TOURNAMENT_URLS.get(run_mode),
     )
+    # Mark the run as failed so GitHub shows it in red.
+    if any(isinstance(r, BaseException) for r in forecast_reports):
+        sys.exit(1)

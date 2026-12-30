@@ -102,12 +102,14 @@ def print_run_summary_banner(
 ) -> None:
     """
     End-of-run summary printed via print() (not logger) so it survives log
-    filtering. Shows count, per-question URLs, and any failure tracebacks.
+    filtering. Shows count, per-question URLs, and the type of any failures.
     If tournament_url is given, it's included as a footer link.
     """
     # Lazy import so this module is usable in contexts where forecasting_tools
     # isn't installed (e.g. unit tests of the banner format).
     from forecasting_tools import ForecastReport
+
+    from run_controls import describe_error
 
     valid = [r for r in forecast_reports if isinstance(r, ForecastReport)]
     exceptions = [r for r in forecast_reports if isinstance(r, BaseException)]
@@ -143,10 +145,8 @@ def print_run_summary_banner(
     if exceptions:
         print()
         for exc in exceptions:
-            msg = str(exc)
-            if len(msg) > 200:
-                msg = msg[:200] + "..."
-            print(f"  ❌ {type(exc).__name__}: {msg}")
+            # No str(exc): it can contain model output, and Actions logs are public.
+            print(f"  ❌ {describe_error(exc)}")
 
     print(banner)
     print()
