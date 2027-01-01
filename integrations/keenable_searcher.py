@@ -1,55 +1,81 @@
+"""
+Websuche und Seitenabruf über Keenable (https://docs.keenable.ai).
+
+Funktioniert ohne Schlüssel. Ein kostenloser KEENABLE_API_KEY hebt die strengeren
+Grenzen auf, die ohne Schlüssel pro IP-Adresse gelten.
+"""
+
+from __future__ import annotations
+
 import asyncio
 import json
 import os
+import time
 from typing import Any
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-PUBLIC_SEARCH_URL = "https://api.keenable.ai/v1/search/public"
-KEYED_SEARCH_URL = "https://api.keenable.ai/v1/search"
+BASE_URL = "https://api.keenable.ai/v1"
 APP_TITLE = "metac-bot-template"
+MAX_WAIT_SECONDS = 30
 
 
 class KeenableSearcher:
-    """Keyless web search via Keenable. Optional KEENABLE_API_KEY raises limits."""
-
-    def __init__(
-        self,
-        api_key: str | None = None,
-        max_results: int = 10,
-        timeout_seconds: int = 30,
-    ) -> None:
-        self.api_key = (api_key or os.getenv("KEENABLE_API_KEY") or "").strip() or None
-        self.max_results = max(1, min(max_results, 50))
+    def __init__(self, timeout_seconds: int = 60) -> None:
+        self.api_key = (os.getenv("KEENABLE_API_KEY") or "").strip() or None
         self.timeout_seconds = timeout_seconds
 
-    async def invoke(self, query: str) -> str:
-        return await asyncio.to_thread(self.get_formatted_results, query)
+    async def search(self, query: str, **options: Any) -> list[dict[str, Any]]:
+        """Treffer mit title, url, snippet und, falls bekannt, published_at."""
+        body = await self._post("search", {"query": query, **options})
+        return [item for item in body["results"] if item.get("url")]
 
-    def get_formatted_results(self, query: str) -> str:
-        results = self._search(query)
-        if not results:
-            return "No Keenable search results found."
-        lines = []
-        for rank, item in enumerate(results, start=1):
-            title = item.get("title") or item.get("url") or "Untitled"
-            url = item.get("url") or ""
-            snippet = item.get("description") or item.get("snippet") or ""
-            lines.append(f"{rank}. {title}\n   {url}\n   {snippet}".rstrip())
-        return "\n\n".join(lines)
+    async def fetch(
+        self, urls: list[str], max_chars: int, max_age_hours: float
+    ) -> list[dict[str, Any]]:
+        """Seiteninhalte in der Reihenfolge der Adressen, auch fehlgeschlagene."""
+        body = await self._post(
+            "fetch",
+            {
+                "urls": urls,
+                "content": {"max_chars": max_chars},
+                "retrieval": {"max_age_hours": max_age_hours},
+            },
+        )
+        return body["results"]
 
-    def _search(self, query: str) -> list[dict[str, Any]]:
-        url = KEYED_SEARCH_URL if self.api_key else PUBLIC_SEARCH_URL
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "X-Keenable-Title": APP_TITLE,
-        }
-        payload = json.dumps(
-            {"query": query, "max_results": self.max_results}
-        ).encode("utf-8")
-        request = Request(url, data=payload, headers=headers, method="POST")
+    async def _post(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return await asyncio.to_thread(self._post_with_retry, endpoint, payload)
+
+    def _post_with_retry(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return self._post_once(endpoint, payload)
+        except HTTPError as error:
+            # Andere 4xx-Fehler wären beim zweiten Mal dieselben.
+            if error.code != 429 and error.code < 500:
+                raise
+            retry_after = error.headers.get("Retry-After") or ""
+            wait = int(retry_after) if retry_after.isdigit() else 5
+            if wait > MAX_WAIT_SECONDS:
+                raise
+        except (OSError, ValueError):  # Verbindung, Zeitüberschreitung, kaputte Antwort
+            wait = 5
+        time.sleep(wait)
+        return self._post_once(endpoint, payload)
+
+    def _post_once(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+        url = f"{BASE_URL}/{endpoint}" + ("" if self.api_key else "/public")
+        request = Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "X-Keenable-Title": APP_TITLE,
+            },
+            method="POST",
+        )
         if self.api_key:
             request.add_unredirected_header("X-API-Key", self.api_key)
         with urlopen(request, timeout=self.timeout_seconds) as response:
-            body = json.loads(response.read().decode("utf-8"))
-        return [item for item in body["results"] if item.get("url")]
+            return json.loads(response.read().decode("utf-8"))

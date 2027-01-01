@@ -86,6 +86,7 @@ class CostEntry:
     url: str
     usd: float
     minutes: float
+    research: str
     status: str
 
 
@@ -97,11 +98,13 @@ class CostLog:
         if not self.entries:
             return "Keine neuen Fragen in diesem Lauf, keine KI-Kosten."
         lines = [
-            "| Frage | Kosten in $ | Dauer in Min. | Status |",
-            "|---|---:|---:|---|",
+            "| Frage | Kosten in $ | Dauer in Min. | Recherche | Status |",
+            "|---|---:|---:|---|---|",
         ]
         for e in self.entries:
-            lines.append(f"| {e.url} | {e.usd:.4f} | {e.minutes:.1f} | {e.status} |")
+            lines.append(
+                f"| {e.url} | {e.usd:.4f} | {e.minutes:.1f} | {e.research} | {e.status} |"
+            )
         total = sum(e.usd for e in self.entries)
         done = [e for e in self.entries if e.status.startswith("ok")]
         lines += [
@@ -139,6 +142,11 @@ class CostControlledBot(ForecastBot):
         super().__init__(*args, **kwargs)
         self.max_usd_per_question = max_usd_per_question
         self.cost_log = CostLog()
+        self._research_notes: dict[str | None, str] = {}
+
+    def note_research(self, question: MetaculusQuestion, note: str) -> None:
+        """Steht im öffentlichen Kostenprotokoll, daher nur Anzahlen und Zustände."""
+        self._research_notes[question.page_url] = note
 
     async def _run_individual_question(
         self, question: MetaculusQuestion
@@ -161,6 +169,7 @@ class CostControlledBot(ForecastBot):
                         url=question.page_url or "unbekannt",
                         usd=costs.current_usage,
                         minutes=(time.time() - start) / 60,
+                        research=self._research_notes.get(question.page_url, "-"),
                         status=status,
                     )
                 )

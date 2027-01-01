@@ -2,7 +2,7 @@ import argparse
 import asyncio
 import logging
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 import dotenv
@@ -45,6 +45,7 @@ from forecasting_tools.ai_models.resource_managers.monetary_cost_manager import 
 from bot_config import (
     MAX_USD_PER_QUESTION,
     MAX_USD_PER_RUN,
+    MINUTES_BEFORE_CLOSE_WITHOUT_RESEARCH,
     PREDICTIONS_PER_QUESTION,
     TOURNAMENTS,
     build_llms,
@@ -53,7 +54,7 @@ from claude_pro import (
     PREDICTIONS_PER_QUESTION as CLAUDE_PRO_PREDICTIONS_PER_QUESTION,
 )
 from claude_pro import build_claude_pro_llms, one_question_per_type
-from integrations.keenable_searcher import KeenableSearcher
+from research import ResearchUnavailableError, WebResearcher
 from run_controls import CostControlledBot, setup_logging
 
 dotenv.load_dotenv()
@@ -171,13 +172,33 @@ class SpringTemplateBot2027(CostControlledBot):
                 )
                 research = await searcher.invoke(prompt)
             elif researcher == "keenable":
-                research = await KeenableSearcher().invoke(question.question_text)
+                research = await self._research_with_keenable(question)
             elif not researcher or researcher == "None" or researcher == "no_research":
                 research = ""
             else:
                 research = await self.get_llm("researcher", "llm").invoke(prompt)
             logger.info(f"Found Research for URL {question.page_url}:\n{research}")
             return research
+
+    async def _research_with_keenable(self, question: MetaculusQuestion) -> str:
+        try:
+            report = await WebResearcher(self.get_llm("parser", "llm")).research(question)
+        except ResearchUnavailableError:
+            # Solange noch Zeit ist, versucht es der nächste Lauf erneut.
+            latest_wait = timedelta(minutes=MINUTES_BEFORE_CLOSE_WITHOUT_RESEARCH)
+            if question.close_time and (
+                question.close_time.astimezone(timezone.utc) - datetime.now(timezone.utc)
+                > latest_wait
+            ):
+                self.note_research(question, "ausgefallen, nächster Lauf versucht es neu")
+                raise
+            self.note_research(question, "ausgefallen, Prognose ohne Recherche")
+            return (
+                "No research is available because the web search was down. Rely on base "
+                "rates and the background information, and be more uncertain than usual."
+            )
+        self.note_research(question, report.stats)
+        return report.text
 
     @staticmethod
     def _get_research_prompt(
@@ -733,6 +754,7 @@ if __name__ == "__main__":
             else PREDICTIONS_PER_QUESTION
         ),
         use_research_summary_to_forecast=False,
+        enable_summarize_research=False,  # wurde bezahlt, aber nicht für die Prognose genutzt
         publish_reports_to_metaculus=publish_to_metaculus,
         folder_to_save_reports_to=None,
         skip_previously_forecasted_questions=True,
